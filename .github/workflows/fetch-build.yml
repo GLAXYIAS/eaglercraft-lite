@@ -1,0 +1,47 @@
+name: Fetch the game build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Download the build
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 5 \
+            -o build.html \
+            "https://raw.githubusercontent.com/MilkDromedaStudios/all-of-eaglercraft/main/Eaglercraft%20Lite.html"
+          size=$(stat -c%s build.html)
+          echo "downloaded $size bytes"
+          test "$size" -gt 1000000
+          head -c 2000 build.html | grep -qi "<html"
+
+      - name: Put it in place
+        run: |
+          set -euo pipefail
+          mv build.html index.html
+          {
+            echo "Source: https://raw.githubusercontent.com/MilkDromedaStudios/all-of-eaglercraft/main/Eaglercraft%20Lite.html"
+            echo "Fetched: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Size: $(stat -c%s index.html) bytes"
+          } > SOURCE.txt
+
+      - name: Commit the build
+        run: |
+          set -euo pipefail
+          git config user.name "nullx-bot"
+          git config user.email "nullx-bot@users.noreply.github.com"
+          git add index.html SOURCE.txt
+          if git diff --cached --quiet; then echo "nothing new to commit"; exit 0; fi
+          git commit -m "Add the Eaglercraft Lite build"
+          git push
