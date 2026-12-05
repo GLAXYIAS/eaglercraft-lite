@@ -2,8 +2,14 @@ name: Fetch the game build
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
+    inputs:
+      url:
+        description: Direct link to the game file or zip
+        required: true
+      format:
+        description: html or zip
+        required: true
+        default: html
 
 permissions:
   contents: write
@@ -12,28 +18,40 @@ jobs:
   fetch:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out the repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Download the build
+        env:
+          LINK: ${{ inputs.url }}
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 --retry-delay 5 \
-            -o build.html \
-            "https://raw.githubusercontent.com/MilkDromedaStudios/all-of-eaglercraft/main/Eaglercraft%20Lite.html"
-          size=$(stat -c%s build.html)
-          echo "downloaded $size bytes"
-          test "$size" -gt 1000000
-          head -c 2000 build.html | grep -qi "<html"
+          mkdir -p incoming
+          curl -fsSL --retry 3 --retry-delay 5 -o incoming/download "$LINK"
+          echo "downloaded $(stat -c%s incoming/download) bytes"
 
-      - name: Put it in place
+      - name: Unpack and check it
+        env:
+          FORMAT: ${{ inputs.format }}
         run: |
           set -euo pipefail
-          mv build.html index.html
+          if [ "${FORMAT}" = "zip" ] || file incoming/download | grep -qi "zip archive"; then
+            mkdir -p incoming/unpacked
+            unzip -o -q incoming/download -d incoming/unpacked
+            biggest=$(find incoming/unpacked -type f -name "*.html" -printf "%s %p\n" | sort -nr | head -1 | cut -d" " -f2-)
+            test -n "$biggest"
+            mv "$biggest" index.html
+          else
+            mv incoming/download index.html
+          fi
+          size=$(stat -c%s index.html)
+          echo "index.html is $size bytes"
+          test "$size" -gt 500000
+          grep -qi "<html" index.html
+          sed -i 's|<title>[^<]*</title>|<title>Eaglercraft Lite</title>|' index.html
           {
-            echo "Source: https://raw.githubusercontent.com/MilkDromedaStudios/all-of-eaglercraft/main/Eaglercraft%20Lite.html"
+            echo "Source: ${{ inputs.url }}"
             echo "Fetched: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "Size: $(stat -c%s index.html) bytes"
+            echo "Size: $size bytes"
           } > SOURCE.txt
 
       - name: Commit the build
@@ -42,6 +60,11 @@ jobs:
           git config user.name "nullx-bot"
           git config user.email "nullx-bot@users.noreply.github.com"
           git add index.html SOURCE.txt
-          if git diff --cached --quiet; then echo "nothing new to commit"; exit 0; fi
-          git commit -m "Add the Eaglercraft Lite build"
-          git push
+          if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
+          git commit -m "Add the game build"
+          for attempt in 1 2 3; do
+            git pull --rebase --autostash origin main || true
+            if git push; then exit 0; fi
+            sleep 5
+          done
+          exit 1
